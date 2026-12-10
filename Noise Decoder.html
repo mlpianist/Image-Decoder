@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Noise Decoder</title>
+<meta name="claude:search" content="A decoder that reads encrypted colorful static through a phone or webcam, or from an uploaded photo, and reveals the hidden picture with the right passphrase. Companion to the Noise Cipher encrypter.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f5f5f3;--fg:#161616;--mut:#666;--card:#fff;--line:#d8d8d4;--ac:#c2185b;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121214;--fg:#ececec;--mut:#9a9a9a;--card:#1c1c20;--line:#33333a;--ac:#ff6fa5}}
+:root[data-theme="dark"]{--bg:#121214;--fg:#ececec;--mut:#9a9a9a;--card:#1c1c20;--line:#33333a;--ac:#ff6fa5}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 "Trebuchet MS",system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+h1{font:700 28px/1.2 Georgia,serif;margin:0 0 4px}h2{font-size:18px;margin:0 0 10px}
+p{margin:0 0 12px;color:var(--mut);max-width:62ch}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin:16px 0}
+input,button{font:inherit;padding:9px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);max-width:100%}
+button{cursor:pointer;background:var(--ac);color:#fff;border-color:var(--ac)}button.alt{background:none;color:var(--fg);border-color:var(--line)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+canvas,video{display:block;width:100%;height:auto;border-radius:4px;background:#000;margin-top:8px}
+#st{font-weight:600;min-height:1.5em}
+</style></head><body><main>
+<h1>Noise Decoder</h1>
+<p>Point a camera at colored static made with Noise Cipher, enter the passphrase, and the hidden picture comes back.</p>
+<div class="row"><label for="pw">Passphrase</label><input id="pw" type="password" autocomplete="off" placeholder="passphrase used to encrypt"></div>
+<div id="st" role="status"></div>
+
+<section><h2>Decode with a camera</h2>
+<p>Show the noise full-screen on one device, then use a camera (or a photo of it) on another. After capturing, tap the four corners of the noise: top-left, top-right, bottom-right, bottom-left.</p>
+<div class="row"><button id="cam" class="alt">Start camera</button><button id="snap" hidden>Capture</button><label class="alt" style="display:inline-block">Or upload a photo: <input id="photo" type="file" accept="image/*"></label></div>
+<video id="vid" playsinline muted hidden></video>
+<canvas id="frame" width="1" height="1" hidden></canvas>
+<canvas id="out" width="1" height="1" hidden></canvas>
+</section>
+</main>
+<script>
+const GW=96,GH=54,CELL=8,M=24,L=4,STEP=85;
+const $=s=>document.querySelector(s),st=m=>$('#st').textContent=m;
+async function key(pw){
+ const e=new TextEncoder();
+ const b=await crypto.subtle.importKey('raw',e.encode(pw),'PBKDF2',false,['deriveBits']);
+ const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:e.encode('noise-cipher-v1'),iterations:200000,hash:'SHA-256'},b,256);
+ const ak=await crypto.subtle.importKey('raw',bits,'AES-CTR',false,['encrypt']);
+ const ks=new Uint8Array(await crypto.subtle.encrypt({name:'AES-CTR',counter:new Uint8Array(16),length:64},ak,new Uint8Array(GW*GH*3)));
+ return ks.map(v=>v&3);
+}
+const needPw=()=>{if(!$('#pw').value){st('Enter a passphrase first.');return false}return true};
+
+// ---- Camera / photo ----
+let stream=null,pts=[];
+$('#cam').onclick=async()=>{
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920}}});
+  const v=$('#vid');v.srcObject=stream;v.hidden=false;await v.play();$('#snap').hidden=false;st('Fill the frame with the noise, hold steady, then Capture.');
+ }catch(e){st('Camera unavailable here ('+e.name+'). Open this page in its own tab, or upload a photo instead.')}
+};
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('#vid').hidden=true;$('#snap').hidden=true}
+function startPick(draw){
+ const f=$('#frame');draw(f);f.hidden=false;$('#out').hidden=true;pts=[];st('Tap the top-left corner of the noise.');
+}
+$('#snap').onclick=()=>{const v=$('#vid');startPick(f=>{f.width=v.videoWidth;f.height=v.videoHeight;f.getContext('2d').drawImage(v,0,0)});stopCam()};
+$('#photo').onchange=async e=>{const f=e.target.files[0];if(!f)return;const im=await createImageBitmap(f);stopCam();
+ startPick(c=>{c.width=im.width;c.height=im.height;c.getContext('2d').drawImage(im,0,0)})};
+const names=['top-left','top-right','bottom-right','bottom-left'];
+$('#frame').onclick=e=>{
+ if(pts.length>=4)return;const f=e.target,r=f.getBoundingClientRect();
+ pts.push([(e.clientX-r.left)*f.width/r.width,(e.clientY-r.top)*f.height/r.height]);
+ const g=f.getContext('2d'),R=Math.max(6,f.width/150);g.fillStyle='#ff2d78';g.strokeStyle='#fff';g.lineWidth=R/3;
+ g.beginPath();g.arc(...pts.at(-1),R,0,7);g.fill();g.stroke();
+ if(pts.length<4)st('Tap the '+names[pts.length]+' corner.');else decode();
+};
+
+function homography(p){
+ const s=[[0,0],[1,0],[1,1],[0,1]],A=[],b=[];
+ for(let i=0;i<4;i++){const[u,v]=s[i],[X,Y]=p[i];
+  A.push([u,v,1,0,0,0,-u*X,-v*X]);b.push(X);A.push([0,0,0,u,v,1,-u*Y,-v*Y]);b.push(Y)}
+ for(let i=0;i<8;i++){let m=i;for(let r=i+1;r<8;r++)if(Math.abs(A[r][i])>Math.abs(A[m][i]))m=r;
+  [A[i],A[m]]=[A[m],A[i]];[b[i],b[m]]=[b[m],b[i]];
+  for(let r=i+1;r<8;r++){const f=A[r][i]/A[i][i];for(let c=i;c<8;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}}
+ const h=Array(8);for(let i=7;i>=0;i--){let t=b[i];for(let c=i+1;c<8;c++)t-=A[i][c]*h[c];h[i]=t/A[i][i]}
+ return h;
+}
+async function decode(){
+ if(!needPw())return;st('Decoding…');
+ const k=await key($('#pw').value),h=homography(pts),f=$('#frame'),W=f.width,H=f.height;
+ const D=f.getContext('2d').getImageData(0,0,W,H).data;
+ const mp=(u,v)=>{const w=h[6]*u+h[7]*v+1;return[(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w]};
+ const a=mp(0,0),b=mp(1/GW,0),cp=Math.hypot(a[0]-b[0],a[1]-b[1]),rad=Math.max(0,Math.floor(cp*0.22));
+ const val=new Float32Array(GW*GH*3);
+ for(let y=0;y<GH;y++)for(let X=0;X<GW;X++){
+  const[cx,cy]=mp((X+.5)/GW,(y+.5)/GH);let s=[0,0,0],n=0;
+  for(let dy=-rad;dy<=rad;dy++)for(let dx=-rad;dx<=rad;dx++){
+   const px=Math.round(cx+dx),py=Math.round(cy+dy);if(px<0||py<0||px>=W||py>=H)continue;
+   const o=(py*W+px)*4;s[0]+=D[o];s[1]+=D[o+1];s[2]+=D[o+2];n++}
+  for(let ch=0;ch<3;ch++)val[(y*GW+X)*3+ch]=n?s[ch]/n:0;
+ }
+ const lo=[],hi=[];
+ for(let ch=0;ch<3;ch++){const a=[];for(let i=ch;i<val.length;i+=3)a.push(val[i]);a.sort((p,q)=>p-q);
+  lo[ch]=a[Math.floor(a.length*.03)];hi[ch]=a[Math.floor(a.length*.97)]}
+ const sm=document.createElement('canvas');sm.width=GW;sm.height=GH;const sg=sm.getContext('2d'),im=sg.createImageData(GW,GH);
+ for(let i=0,j=0;i<GW*GH;i++){for(let ch=0;ch<3;ch++,j++){
+  const lv=Math.max(0,Math.min(3,Math.round((val[j]-lo[ch])/Math.max(1,hi[ch]-lo[ch])*3)));
+  im.data[i*4+ch]=((lv-k[j]+L*2)%L)*STEP}im.data[i*4+3]=255}
+ sg.putImageData(im,0,0);
+ const o=$('#out');o.width=GW*CELL;o.height=GH*CELL;o.hidden=false;const g=o.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(sm,0,0,o.width,o.height);
+ st('Decoded. If it looks like static, the passphrase or corner taps were off; tap the frame again after a fresh capture.');
+ pts=[];
+}
+</script></body></html>
